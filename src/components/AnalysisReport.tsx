@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AnalysisRecord, FaceSample } from '../lib/analysis/types'
 import { findSwings, METRIC_PARAMS, silenceSpans } from '../lib/analysis/metrics'
-import { GazeFigure, PostureFigure } from './AnalysisFigures'
+import { GazeFigure, PostureFigure, VoiceFigure } from './AnalysisFigures'
 
 interface Props {
   record: AnalysisRecord
@@ -70,6 +70,18 @@ export function AnalysisReport({
           </div>
         ))}
       </div>
+
+      {/* 목소리 톤 그림 (음 높이가 충분히 잡혔을 때만. 영상·음성 모두) */}
+      {result.overall !== null && (
+        <div className="analysis-figures">
+          <VoiceFigure
+            audio={record.audio}
+            baseline={record.baseline}
+            pitchStd={result.metrics.pitchStdSemitone}
+            onSeek={(sec) => onSeek(sec)}
+          />
+        </div>
+      )}
 
       {/* 시선·자세 그림 (얼굴이 충분히 잡혔을 때만) */}
       {result.metrics.faceDetectedRatio >= 0.5 && (

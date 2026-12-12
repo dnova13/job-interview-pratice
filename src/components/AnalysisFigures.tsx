@@ -1,7 +1,9 @@
-import { useMemo } from 'react'
-import type { Baseline, FaceSample } from '../lib/analysis/types'
+import { useMemo, type MouseEvent } from 'react'
+import type { AudioSample, Baseline, FaceSample } from '../lib/analysis/types'
 import { GAZE_FRONTAL_X, GAZE_FRONTAL_Y, gazeOf } from '../lib/analysis/face'
+import { voicedFlags } from '../lib/analysis/metrics'
 import { CRITERIA } from '../lib/analysis/scoring'
+import { formatDuration } from '../lib/format'
 
 const OK = 'var(--ok)'
 const WARN = 'var(--warn)'
@@ -313,5 +315,213 @@ export function PostureFigure({
         ))}
       </div>
     </div>
+  )
+}
+
+// ---------- 목소리 톤 그림 ----------
+
+/** 그래프 위아래 끝 (반음). 이보다 크게 벗어난 값은 끝에 붙여 그림 */
+const ST_MAX = 8
+/** 이보다 긴 공백이 있으면 선을 끊음 (ms) */
+const PITCH_GAP_MS = 250
+
+/** 가까운 값 몇 개의 중앙값으로 튀는 값을 누름 */
+function smooth(xs: number[], half = 2) {
+  return xs.map((_, i) => median(xs.slice(Math.max(0, i - half), i + half + 1)))
+}
+
+/**
+ * 목소리 톤: 시간에 따른 음 높이 변화.
+ * 가운데 선이 그 답변의 평소 음 높이(중앙값)이고, 위아래로 몇 반음 벗어났는지 그림
+ */
+export function VoiceFigure({
+  audio,
+  baseline,
+  sets,
+  pitchStd,
+  onSeek,
+}: {
+  audio?: AudioSample[]
+  baseline?: Baseline
+  /** 여러 답변을 이어 그릴 때: 답변마다 자기 평소 음 높이 기준 */
+  sets?: { audio: AudioSample[]; baseline: Baseline }[]
+  /** 음 높이 변화(표준편차, 반음) */
+  pitchStd: number | null
+  /** 그래프를 누르면 그 시점으로 이동 (set은 sets의 몇 번째인지) */
+  onSeek?: (sec: number, set: number) => void
+}) {
+  const W = 480
+  const H = 140
+  const TOP = 10
+  const BOTTOM = 20
+  const LEFT = 34
+  const plotH = H - TOP - BOTTOM
+  const midY = TOP + plotH / 2
+  const y = (st: number) => midY - (Math.max(-ST_MAX, Math.min(ST_MAX, st)) / ST_MAX) * (plotH / 2)
+
+  const groups = useMemo(
+    () => sets ?? (audio && baseline ? [{ audio, baseline }] : []),
+    [sets, audio, baseline],
+  )
+
+  const data = useMemo(() => {
+    // 답변마다 말한 구간의 음 높이를 반음으로 바꿈
+    const parts = groups.map(({ audio, baseline }) => {
+      const flags = voicedFlags(audio, baseline.noiseDb)
+      const pts = audio.filter((a, i) => flags[i] && a.f0 !== null) as (AudioSample & { f0: number })[]
+      const dur = audio.length ? audio[audio.length - 1].t : 0
+      if (pts.length < 5) return { dur, med: null as number | null, segs: [] as { t: number; st: number }[][] }
+      const med = median(pts.map((p) => p.f0))
+      // 끊긴 곳마다 나눈 뒤 구간 안에서만 다듬음
+      const segs: { t: number; st: number }[][] = []
+      let cur: { t: number; st: number }[] = []
+      pts.forEach((p, i) => {
+        if (i > 0 && p.t - pts[i - 1].t > PITCH_GAP_MS && cur.length) {
+          segs.push(cur)
+          cur = []
+        }
+        cur.push({ t: p.t, st: 12 * Math.log2(p.f0 / med) })
+      })
+      if (cur.length) segs.push(cur)
+      return {
+        dur,
+        med,
+        segs: segs
+          .filter((sg) => sg.length >= 2)
+          .map((sg) => {
+            const sm = smooth(sg.map((p) => p.st))
+            return sg.map((p, i) => ({ t: p.t, st: sm[i] }))
+          }),
+      }
+    })
+    const total = parts.reduce((a, p) => a + p.dur, 0)
+    const meds = parts.map((p) => p.med).filter((m): m is number => m !== null)
+    const points = parts.reduce((a, p) => a + p.segs.reduce((b, sg) => b + sg.length, 0), 0)
+    // 답변을 시간 순서대로 이어 붙임
+    let offset = 0
+    const placed = parts.map((p) => {
+      const start = offset
+      offset += p.dur
+      return { ...p, start }
+    })
+    return { placed, total, points, med: meds.length ? median(meds) : null }
+  }, [groups])
+
+  if (data.points < 20 || data.total <= 0 || data.med === null) return null
+  const x = (ms: number) => LEFT + (ms / data.total) * (W - LEFT)
+  const c = CRITERIA.pitchStdSemitone
+  const ok = pitchStd !== null && pitchStd >= c.min! && pitchStd <= c.max!
+
+  const seek = (e: MouseEvent<SVGSVGElement>) => {
+    if (!onSeek) return
+    const r = e.currentTarget.getBoundingClientRect()
+    const ms = (((e.clientX - r.left) / r.width) * W - LEFT) / (W - LEFT) * data.total
+    const i = data.placed.findIndex((p) => ms >= p.start && ms < p.start + p.dur)
+    const set = i < 0 ? data.placed.length - 1 : i
+    onSeek(Math.max(0, ms - data.placed[set].start) / 1000, set)
+  }
+
+  return (
+    <figure className="figure voice">
+      <figcaption>
+        <strong>목소리 톤</strong> 음 높이 변화 · 평소 높이 약 {Math.round(data.med)}Hz
+        {pitchStd !== null && (
+          <>
+            {' '}
+            · 변화 폭 <span className={ok ? '' : 'warn-text'}>{pitchStd.toFixed(1)}반음</span> (기준 {c.min}~{c.max})
+          </>
+        )}
+      </figcaption>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={`figure-svg voice-svg ${onSeek ? 'seekable' : ''}`}
+        role="img"
+        aria-label="시간에 따른 음 높이 변화. 가운데 점선이 평소 음 높이입니다."
+        onClick={seek}
+      >
+        {/* 기준선: 평소 높이(0)와 ±4반음 */}
+        {[4, 0, -4].map((st) => (
+          <g key={st}>
+            <line
+              x1={LEFT}
+              x2={W}
+              y1={y(st)}
+              y2={y(st)}
+              stroke="var(--border)"
+              strokeDasharray={st === 0 ? '4 3' : '1 3'}
+              vectorEffect="non-scaling-stroke"
+            />
+            <text x={LEFT - 4} y={y(st) + 4} textAnchor="end" className="figure-label">
+              {st === 0 ? '평소' : st > 0 ? `+${st}` : st}
+            </text>
+          </g>
+        ))}
+        {/* 여러 답변을 이었을 때 경계선과 번호 */}
+        {data.placed.length > 1 &&
+          data.placed.map((p, i) => (
+            <g key={`b${i}`}>
+              {i > 0 && (
+                <line x1={x(p.start)} x2={x(p.start)} y1={TOP} y2={H - BOTTOM} stroke="var(--border)" vectorEffect="non-scaling-stroke" />
+              )}
+              <text x={x(p.start) + 4} y={TOP + 10} className="figure-label">
+                {i + 1}
+              </text>
+            </g>
+          ))}
+        {data.placed.flatMap((p, i) =>
+          p.segs.map((sg, j) => (
+            <polyline
+              key={`${i}-${j}`}
+              points={sg.map((q) => `${x(p.start + q.t).toFixed(1)},${y(q.st).toFixed(1)}`).join(' ')}
+              fill="none"
+              stroke="var(--accent)"
+              strokeWidth={1.8}
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          )),
+        )}
+        <text x={LEFT} y={H - 5} className="figure-label">
+          0초
+        </text>
+        <text x={W} y={H - 5} textAnchor="end" className="figure-label">
+          {formatDuration(data.total / 1000)}
+        </text>
+      </svg>
+      {pitchStd !== null && <PitchGauge value={pitchStd} />}
+      <p className="figure-note">
+        위로 갈수록 높은 목소리입니다(숫자는 평소보다 몇 반음 높고 낮은지). 끊긴 곳은 말하지 않은 구간입니다.{' '}
+        {data.placed.length > 1
+          ? `답변 ${data.placed.length}개를 이어 그렸고, 답변마다 자기 평소 높이를 기준으로 했습니다. 누르면 그 답변의 상세 보기가 열립니다.`
+          : onSeek
+            ? '누르면 그 시점으로 이동합니다.'
+            : ''}
+      </p>
+    </figure>
+  )
+}
+
+/** 변화 폭이 기준 범위(단조로움 · 적정 · 과함) 중 어디인지 보여 주는 막대 */
+function PitchGauge({ value }: { value: number }) {
+  const W = 480
+  const MAX = 8
+  const c = CRITERIA.pitchStdSemitone
+  const x = (v: number) => (Math.max(0, Math.min(MAX, v)) / MAX) * W
+  return (
+    <svg viewBox={`0 0 ${W} 34`} className="figure-svg pitch-gauge" aria-hidden>
+      <rect x={0} y={8} width={x(c.min!)} height={8} fill="var(--warn)" opacity={0.35} />
+      <rect x={x(c.min!)} y={8} width={x(c.max!) - x(c.min!)} height={8} fill="var(--ok)" opacity={0.5} />
+      <rect x={x(c.max!)} y={8} width={W - x(c.max!)} height={8} fill="var(--warn)" opacity={0.35} />
+      <path d={`M ${x(value)} 18 l -6 -12 h 12 z`} fill="var(--text)" transform={`translate(0 -2)`} />
+      <text x={x(c.min!) / 2} y={30} textAnchor="middle" className="figure-label">
+        단조로움
+      </text>
+      <text x={(x(c.min!) + x(c.max!)) / 2} y={30} textAnchor="middle" className="figure-label">
+        적정
+      </text>
+      <text x={(x(c.max!) + W) / 2} y={30} textAnchor="middle" className="figure-label">
+        변화 과함
+      </text>
+    </svg>
   )
 }

@@ -1639,6 +1639,23 @@ textarea {
   max-height: 280px;
 }
 
+/* 목소리 톤: 가로로 긴 그래프라 높이 제한 없이 폭에 맞춤 */
+.figure.voice .figure-svg {
+  max-height: none;
+}
+
+.figure.voice .voice-svg.seekable {
+  cursor: pointer;
+}
+
+.figure.voice .pitch-gauge {
+  margin-top: 6px;
+}
+
+.warn-text {
+  color: var(--warn);
+}
+
 .figure-body {
   fill: var(--border);
 }

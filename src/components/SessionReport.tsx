@@ -3,7 +3,7 @@ import type { Topic } from '../types'
 import type { AnalysisRecord, AnalysisSummary, CategoryKey, SessionSummary } from '../lib/analysis/types'
 import { CATEGORY_LABELS, combineMetrics, metricRows } from '../lib/analysis/scoring'
 import { formatDateTime, formatDuration } from '../lib/format'
-import { GazeFigure, PostureFigure } from './AnalysisFigures'
+import { GazeFigure, PostureFigure, VoiceFigure } from './AnalysisFigures'
 import { RecordDetail } from './RecordDetail'
 
 const tone = (s: number) => (s >= 80 ? 'good' : s >= 60 ? 'mid' : 'low')
@@ -67,7 +67,7 @@ export function SessionReport({ topic, summary, entries: given }: Props) {
     )
     // 얼굴이 충분히 잡힌 답변만 그림에 씀
     const faced = loaded.filter(({ r }) => r.result.metrics.faceDetectedRatio >= 0.5 && r.face.length > 0)
-    return { loaded: loaded.length, metrics, faced }
+    return { loaded: loaded.length, list: loaded, metrics, faced }
   }, [records, topic.settings.minRecordSec])
 
   return (
@@ -187,6 +187,16 @@ export function SessionReport({ topic, summary, entries: given }: Props) {
                         ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {combined.metrics && (
+                <div className="analysis-figures">
+                  <VoiceFigure
+                    sets={combined.list.map(({ r }) => ({ audio: r.audio, baseline: r.baseline }))}
+                    pitchStd={combined.metrics.pitchStdSemitone}
+                    onSeek={(_, set) => setDetail(entries[combined.list[set].i])}
+                  />
                 </div>
               )}
 
